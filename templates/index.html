@@ -1,0 +1,310 @@
+{% extends '_base.html' %}
+
+{% block content %}
+  <section class="stats-grid" id="dashboard-stats">
+    <article class="panel stat-card">
+      <h3>任务总数</h3>
+      <p class="stat" id="task-total">-</p>
+    </article>
+    <article class="panel stat-card">
+      <h3>工作流总数</h3>
+      <p class="stat" id="workflow-total">-</p>
+    </article>
+    <article class="panel stat-card">
+      <h3>任务成功</h3>
+      <p class="stat success" id="task-success">-</p>
+    </article>
+    <article class="panel stat-card">
+      <h3>任务失败</h3>
+      <p class="stat danger" id="task-failure">-</p>
+    </article>
+  </section>
+
+  <section class="panel">
+    <h2>提交单任务</h2>
+    <form id="task-form" class="stack-form">
+      <label for="task">任务名称</label>
+      <select id="task" name="task">
+        {% for name in task_names %}
+          <option value="{{ name }}">{{ name }}</option>
+        {% endfor %}
+      </select>
+
+      <label for="task-payload">任务参数 (JSON)</label>
+      <textarea id="task-payload" rows="5">{"args": [], "kwargs": {}}</textarea>
+      <button type="submit">提交任务</button>
+    </form>
+    <div id="task-result" class="box"></div>
+  </section>
+
+  <section class="panel">
+    <h2>提交任务编排</h2>
+    <form id="workflow-form" class="stack-form">
+      <label for="workflow">编排模板</label>
+      <select id="workflow" name="workflow">
+        {% for name in workflow_names %}
+          <option value="{{ name }}">{{ name }} - {{ workflow_presets[name].description }}</option>
+        {% endfor %}
+      </select>
+
+      <label for="workflow-payload">编排参数 (JSON)</label>
+      <textarea id="workflow-payload" rows="5">{"params": {}}</textarea>
+      <button type="submit">提交编排</button>
+    </form>
+    <div id="workflow-result" class="box"></div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>任务管理</h2>
+      <button class="ghost" id="refresh-tasks">刷新</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>任务ID</th>
+            <th>类型</th>
+            <th>名称</th>
+            <th>状态</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="task-table-body">
+          {% for t in tasks %}
+            <tr>
+              <td class="mono">{{ t.id }}</td>
+              <td>{{ t.kind }}</td>
+              <td>{{ t.task_name }}</td>
+              <td><span class="state state-{{ t.state|lower }}">{{ t.state }}</span></td>
+              <td>{{ t.created_at }}</td>
+              <td>
+                <button class="small" data-action="task-retry" data-id="{{ t.id }}">重试</button>
+                <button class="small danger" data-action="task-revoke" data-id="{{ t.id }}">撤销</button>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2>工作流管理</h2>
+      <button class="ghost" id="refresh-workflows">刷新</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>工作流ID</th>
+            <th>模板</th>
+            <th>状态</th>
+            <th>步骤数</th>
+            <th>创建时间</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="workflow-table-body">
+          {% for w in workflows %}
+            <tr>
+              <td class="mono">{{ w.workflow_id }}</td>
+              <td>{{ w.workflow_name }}</td>
+              <td><span class="state state-{{ w.state|lower }}">{{ w.state }}</span></td>
+              <td>{{ w.task_ids|length }}</td>
+              <td>{{ w.created_at }}</td>
+              <td>
+                <button class="small" data-action="workflow-retry" data-id="{{ w.workflow_id }}">重跑</button>
+                <button class="small danger" data-action="workflow-revoke" data-id="{{ w.workflow_id }}">撤销</button>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <script>
+    const taskForm = document.getElementById('task-form');
+    const workflowForm = document.getElementById('workflow-form');
+    const taskResultDiv = document.getElementById('task-result');
+    const workflowResultDiv = document.getElementById('workflow-result');
+
+    function pretty(value) {
+      return JSON.stringify(value, null, 2);
+    }
+
+    function stateClass(state) {
+      return `state state-${String(state || '').toLowerCase()}`;
+    }
+
+    async function api(url, method = 'GET', payload = null) {
+      const res = await fetch(url, {
+        method,
+        headers: {'Content-Type': 'application/json'},
+        body: payload ? JSON.stringify(payload) : null,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || JSON.stringify(data));
+      }
+      return data;
+    }
+
+    async function refreshDashboard() {
+      const data = await api('/api/dashboard');
+      document.getElementById('task-total').innerText = data.task_total;
+      document.getElementById('workflow-total').innerText = data.workflow_total;
+      document.getElementById('task-success').innerText = data.task_stats.SUCCESS;
+      document.getElementById('task-failure').innerText = data.task_stats.FAILURE;
+    }
+
+    async function refreshTasks() {
+      const data = await api('/api/tasks?limit=120');
+      const tbody = document.getElementById('task-table-body');
+      if (!data.tasks || data.tasks.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6">暂无任务</td></tr>';
+        return;
+      }
+      let html = '';
+      for (const t of data.tasks) {
+        html += `
+          <tr>
+            <td class="mono">${t.id}</td>
+            <td>${t.kind || '-'}</td>
+            <td>${t.task_name || '-'}</td>
+            <td><span class="${stateClass(t.state)}">${t.state}</span></td>
+            <td>${t.created_at || '-'}</td>
+            <td>
+              <button class="small" data-action="task-retry" data-id="${t.id}">重试</button>
+              <button class="small danger" data-action="task-revoke" data-id="${t.id}">撤销</button>
+            </td>
+          </tr>
+        `;
+      }
+      tbody.innerHTML = html;
+    }
+
+    async function refreshWorkflows() {
+      const data = await api('/api/workflows?limit=80');
+      const tbody = document.getElementById('workflow-table-body');
+      if (!data.workflows || data.workflows.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6">暂无工作流</td></tr>';
+        return;
+      }
+      let html = '';
+      for (const w of data.workflows) {
+        html += `
+          <tr>
+            <td class="mono">${w.workflow_id}</td>
+            <td>${w.workflow_name}</td>
+            <td><span class="${stateClass(w.state)}">${w.state}</span></td>
+            <td>${(w.task_ids || []).length}</td>
+            <td>${w.created_at || '-'}</td>
+            <td>
+              <button class="small" data-action="workflow-retry" data-id="${w.workflow_id}">重跑</button>
+              <button class="small danger" data-action="workflow-revoke" data-id="${w.workflow_id}">撤销</button>
+            </td>
+          </tr>
+        `;
+      }
+      tbody.innerHTML = html;
+    }
+
+    taskForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const task = document.getElementById('task').value;
+      const raw = document.getElementById('task-payload').value || '{}';
+
+      let payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch (err) {
+        taskResultDiv.innerText = `无效 JSON: ${err.message}`;
+        return;
+      }
+
+      payload.task = task;
+      taskResultDiv.innerText = '提交中...';
+
+      try {
+        const data = await api('/api/tasks', 'POST', payload);
+        taskResultDiv.innerText = `提交成功: ${pretty(data)}`;
+        await refreshTasks();
+        await refreshDashboard();
+      } catch (err) {
+        taskResultDiv.innerText = `提交失败: ${err.message}`;
+      }
+    });
+
+    workflowForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const workflow = document.getElementById('workflow').value;
+      const raw = document.getElementById('workflow-payload').value || '{}';
+
+      let payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch (err) {
+        workflowResultDiv.innerText = `无效 JSON: ${err.message}`;
+        return;
+      }
+
+      payload.workflow = workflow;
+      workflowResultDiv.innerText = '提交中...';
+
+      try {
+        const data = await api('/api/workflows', 'POST', payload);
+        workflowResultDiv.innerText = `提交成功: ${pretty(data)}`;
+        await refreshWorkflows();
+        await refreshTasks();
+        await refreshDashboard();
+      } catch (err) {
+        workflowResultDiv.innerText = `提交失败: ${err.message}`;
+      }
+    });
+
+    document.addEventListener('click', async (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLElement)) return;
+
+      const action = target.dataset.action;
+      const id = target.dataset.id;
+      if (!action || !id) return;
+
+      try {
+        if (action === 'task-retry') {
+          await api(`/api/tasks/${id}/retry`, 'POST', {});
+        }
+        if (action === 'task-revoke') {
+          await api(`/api/tasks/${id}/revoke`, 'POST', {terminate: false});
+        }
+        if (action === 'workflow-retry') {
+          await api(`/api/workflows/${id}/retry`, 'POST', {});
+        }
+        if (action === 'workflow-revoke') {
+          await api(`/api/workflows/${id}/revoke`, 'POST', {});
+        }
+        await refreshTasks();
+        await refreshWorkflows();
+        await refreshDashboard();
+      } catch (err) {
+        alert(`操作失败: ${err.message}`);
+      }
+    });
+
+    document.getElementById('refresh-tasks').addEventListener('click', refreshTasks);
+    document.getElementById('refresh-workflows').addEventListener('click', refreshWorkflows);
+
+    async function boot() {
+      await refreshDashboard();
+      await refreshTasks();
+      await refreshWorkflows();
+    }
+
+    boot();
+    setInterval(boot, 5000);
+  </script>
+{% endblock %}

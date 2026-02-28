@@ -203,6 +203,8 @@ CI 执行内容：
 
 更多运行与验收细节请参考：`docs/PROJECT_OPERATIONS.md`。
 
+公共 skills 说明请参考：`docs/PUBLIC_SKILLS.md`。
+
 ## Windows 常见问题：WinError 5/6
 
 在 Windows 下，Celery 默认 prefork 进程池有时会触发 `billiard` 相关句柄/权限错误（如 WinError 5/6）。
